@@ -82,51 +82,28 @@ def extract_image_text(file_path: str) -> str:
             "Do not omit any serial numbers, capacities, pressures, airflows, temperatures, power ratings, or vendor details."
         )
 
-        if config.LLM_PROVIDER == "anthropic":
-            import anthropic
-            client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY or config.LLM_API_KEY)
-            with client.messages.stream(
-                model=config.LLM_MODEL,
-                max_tokens=32000,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image",
-                                "source": {"type": "base64", "media_type": mime, "data": base64_img}
-                            },
-                            {"type": "text", "text": prompt}
-                        ]
-                    }
-                ]
-            ) as stream:
-                response = stream.get_final_message()
-            text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-            if text.strip():
-                return text.strip()
-        else:
-            client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL)
-            response = client.chat.completions.create(
-                model=config.LLM_MODEL,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:{mime};base64,{base64_img}"
-                                }
+        api_key = config.LLM_API_KEY if config.LLM_PROVIDER == "gemini" else (config.OPENROUTER_API_KEY or config.LLM_API_KEY)
+        client = OpenAI(api_key=api_key, base_url=config.LLM_BASE_URL)
+        response = client.chat.completions.create(
+            model=config.LLM_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{mime};base64,{base64_img}"
                             }
-                        ]
-                    }
-                ],
-                temperature=0.0
-            )
-            if response.choices and response.choices[0].message.content:
-                return response.choices[0].message.content.strip()
+                        }
+                    ]
+                }
+            ],
+            temperature=0.0
+        )
+        if response.choices and response.choices[0].message.content:
+            return response.choices[0].message.content.strip()
     except Exception as e:
         # Fallback via MarkItDown
         try:

@@ -10,21 +10,17 @@ from services.currency_service import get_live_rates
 
 def get_ai_client():
     """Dynamically reloads config to pick up runtime updates to API keys/models.
-    Returns (client, model_name, provider). For Anthropic, client is an anthropic.Anthropic instance."""
+    Returns (client, model_name, provider). Both OpenRouter and Gemini use the OpenAI-compatible client."""
     try:
         importlib.reload(config)
     except Exception:
         pass
-    if config.LLM_PROVIDER == "anthropic":
-        import anthropic
-        # Explicit timeout so a stalled request fails with a clear error instead of hanging indefinitely.
-        client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY or config.LLM_API_KEY, timeout=300.0, max_retries=2)
-        return client, config.LLM_MODEL, "anthropic"
-    client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
-    return client, config.LLM_MODEL, "gemini"
-
-
-MAX_OUTPUT_TOKENS = 32000
+    if config.LLM_PROVIDER == "gemini":
+        client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
+        return client, config.LLM_MODEL, "gemini"
+    # Default: OpenRouter (free models)
+    client = OpenAI(api_key=config.OPENROUTER_API_KEY or config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
+    return client, config.LLM_MODEL, "openrouter"
 
 
 def parse_llm_json(raw_content: str) -> dict:
@@ -49,20 +45,10 @@ def parse_llm_json(raw_content: str) -> dict:
 
 
 def request_text_completion(client, model_name: str, provider: str, user_prompt: str, temperature: float = 0.1) -> str:
-    """Sends a single-turn prompt to the configured provider and returns the response text."""
-    if provider == "anthropic":
-        # The installed Anthropic SDK rejects the 'temperature' keyword, so it is omitted on this path.
-        # Streaming is required by the Anthropic SDK for large max_tokens values (avoids the 10-minute non-streaming guard).
-        with client.messages.stream(
-            model=model_name,
-            max_tokens=MAX_OUTPUT_TOKENS,
-            messages=[{"role": "user", "content": user_prompt}]
-        ) as stream:
-            response = stream.get_final_message()
-        if getattr(response, "stop_reason", None) == "max_tokens":
-            raise ValueError(f"LLM response was truncated at the {MAX_OUTPUT_TOKENS} token output limit")
-        return "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
+    """Sends a single-turn prompt to the configured provider and returns the response text.
 
+    Both OpenRouter and Gemini expose an OpenAI-compatible chat-completions endpoint, so a
+    single call path is used for every provider."""
     response = client.chat.completions.create(
         model=model_name,
         messages=[{"role": "user", "content": user_prompt}],

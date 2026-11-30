@@ -15,31 +15,31 @@ def get_config_val(key: str, default: str = "") -> str:
     return os.getenv(key, default)
 
 
-# 1. LLM provider: "gemini" (OpenAI-compatible, default) or "anthropic" (direct Anthropic Messages API)
-LLM_PROVIDER = get_config_val("LLM_PROVIDER", "gemini").strip().lower()
+# 1. LLM provider: "openrouter" (OpenRouter, OpenAI-compatible; default) or "gemini" (Google Gemini via OpenAI-compatible API)
+LLM_PROVIDER = get_config_val("LLM_PROVIDER", "openrouter").strip().lower()
 
-# 2. Google AI Studio API Key (loaded securely from .env or st.secrets)
+# 2. OpenRouter API Key (primary free-tier provider; loaded securely from .env or st.secrets)
+OPENROUTER_API_KEY = get_config_val("OPENROUTER_API_KEY", "")
+
+# 3. Google AI Studio / Gemini API Key (optional fallback provider; retained so the Gemini setup still works)
 LLM_API_KEY = get_config_val("LLM_API_KEY", "")
 
-# 3. Gemini OpenAI-compatible base URL
-LLM_BASE_URL = get_config_val("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+# 4. OpenAI-compatible base URL (resolved per provider; override with LLM_BASE_URL)
+if LLM_PROVIDER == "gemini":
+    LLM_BASE_URL = get_config_val("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+else:
+    LLM_BASE_URL = get_config_val("LLM_BASE_URL", "https://openrouter.ai/api/v1")
 
-# 4. Anthropic API key (used only when LLM_PROVIDER=anthropic)
-ANTHROPIC_API_KEY = get_config_val("ANTHROPIC_API_KEY", "")
-
-# 5. Provider-specific model defaults
-GEMINI_MODEL = get_config_val("GEMINI_MODEL", "gemini-3.8-flash")
-ANTHROPIC_MODEL = get_config_val("ANTHROPIC_MODEL", "claude-haiku-5-5")
+# 5. Provider-specific model defaults (free-tier friendly)
+GEMINI_MODEL = get_config_val("GEMINI_MODEL", "gemini-2.5-flash-lite")
+OPENROUTER_MODEL = get_config_val("OPENROUTER_MODEL", "google/gemini-2.0-flash-lite:free")
 
 # 6. Active Model name (resolved dynamically based on LLM_PROVIDER)
 raw_model = get_config_val("LLM_MODEL", "").strip()
-if LLM_PROVIDER == "anthropic":
-    LLM_MODEL = raw_model if raw_model and "gemini" not in raw_model.lower() else ANTHROPIC_MODEL
+if LLM_PROVIDER == "gemini":
+    LLM_MODEL = raw_model if raw_model else GEMINI_MODEL
 else:
-    LLM_MODEL = raw_model if raw_model and "claude" not in raw_model.lower() else GEMINI_MODEL
-    # Automatically upgrade retired gemini-2.5 models if present in legacy deployment secrets
-    if "2.5" in LLM_MODEL:
-        LLM_MODEL = "gemini-3.8-flash"
+    LLM_MODEL = raw_model if raw_model else OPENROUTER_MODEL
 
 # 7. Optional Beta Passkey protection (leave empty to disable gate)
 BETA_ACCESS_CODE = get_config_val("BETA_ACCESS_CODE", "")
