@@ -15,12 +15,80 @@ def get_ai_client():
         importlib.reload(config)
     except Exception:
         pass
-    if config.LLM_PROVIDER == "gemini":
-        client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
+    provider = config.LLM_PROVIDER
+    if provider == "gemini":
+        api_key = config.LLM_API_KEY
+        if not api_key:
+            raise ValueError(
+                "LLM_PROVIDER=gemini but LLM_API_KEY is not configured. "
+                "Set LLM_API_KEY in deployment secrets, or switch LLM_PROVIDER=openrouter for free models."
+            )
+        client = OpenAI(api_key=api_key, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
         return client, config.LLM_MODEL, "gemini"
-    # Default: OpenRouter (free models)
-    client = OpenAI(api_key=config.OPENROUTER_API_KEY or config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
+    # Default: OpenRouter (free models, no credit card required)
+    api_key = config.OPENROUTER_API_KEY
+    if not api_key:
+        raise ValueError(
+            "LLM_PROVIDER=openrouter but OPENROUTER_API_KEY is not configured. "
+            "Set OPENROUTER_API_KEY in deployment secrets (free tier, no credit card required)."
+        )
+    client = OpenAI(api_key=api_key, base_url=config.LLM_BASE_URL, timeout=180.0, max_retries=2)
     return client, config.LLM_MODEL, "openrouter"
+
+
+def _llm_error_tip(error_message: str) -> str:
+    """Returns a provider-specific remediation tip based on the LLM error message."""
+    emsg = str(error_message or "").lower()
+    provider = str(getattr(config, "LLM_PROVIDER", "openrouter")).lower()
+
+    is_gemini = provider == "gemini" or "gemini" in emsg or "generativelanguage" in emsg
+    is_quota = (
+        "402" in emsg
+        or "resource_exhausted" in emsg
+        or "quota" in emsg
+        or "credits" in emsg
+        or "depleted" in emsg
+        or "prepayment" in emsg
+    )
+    is_auth = (
+        "401" in emsg
+        or "authentication" in emsg
+        or "invalid api key" in emsg
+        or "api key" in emsg
+        or "unauthorized" in emsg
+    )
+
+    if provider == "gemini" or is_gemini:
+        if is_quota:
+            return (
+                "Tip: Your Google Gemini prepayment credits are depleted. "
+                "Go to https://ai.studio/projects to add billing, or switch to OpenRouter free models "
+                "(set LLM_PROVIDER=openrouter and OPENROUTER_API_KEY in deployment secrets)."
+            )
+        if is_auth:
+            return (
+                "Tip: Your Google Gemini API key appears invalid. Verify LLM_API_KEY in deployment secrets, "
+                "or switch to OpenRouter free models (LLM_PROVIDER=openrouter)."
+            )
+        return (
+            "Tip: Google Gemini API call failed. Check LLM_API_KEY and LLM_BASE_URL in deployment secrets, "
+            "or switch to OpenRouter free models (LLM_PROVIDER=openrouter)."
+        )
+
+    # OpenRouter (default provider)
+    if is_quota:
+        return (
+            "Tip: OpenRouter credit/quota issue detected. Verify OPENROUTER_API_KEY and LLM_MODEL "
+            "in deployment secrets. OpenRouter free models require no credit card."
+        )
+    if is_auth:
+        return (
+            "Tip: OpenRouter API key appears invalid. Verify OPENROUTER_API_KEY in deployment secrets."
+        )
+    return (
+        "Tip: Verify that your LLM API key and model are properly configured in deployment secrets "
+        "(LLM_PROVIDER, OPENROUTER_API_KEY / LLM_API_KEY, LLM_BASE_URL, LLM_MODEL)."
+    )
 
 
 def parse_llm_json(raw_content: str) -> dict:

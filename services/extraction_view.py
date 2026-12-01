@@ -3,7 +3,7 @@ import time
 import pandas as pd
 import streamlit as st
 from services.document_service import extract_document_text, extract_multiple_documents, clean_company_name
-from services.ai_service import extract_document_parameters
+from services.ai_service import extract_document_parameters, _llm_error_tip
 from services.report_service import generate_extraction_pdf_report
 
 
@@ -139,7 +139,7 @@ def render_standalone_extraction():
             status_box.empty()
             p1.empty()
             st.error(f"Parameter Extraction Error: {str(e)}")
-            st.info("Tip: Please verify that your LLM API key and model are properly configured in deployment secrets.")
+            st.info(_llm_error_tip(e))
             st.stop()
         p1.progress(80)
 

@@ -17,7 +17,7 @@ importlib.reload(services.report_service)
 importlib.reload(services.extraction_view)
 
 from services.document_service import extract_document_text, extract_multiple_documents, clean_company_name
-from services.ai_service import compare_spec_with_offers
+from services.ai_service import compare_spec_with_offers, _llm_error_tip
 from services.report_service import generate_pdf_report
 from services.extraction_view import render_standalone_extraction
 
@@ -630,7 +630,7 @@ if btn_execute:
         status_box.empty()
         p1.empty()
         st.error(f"Compliance Audit Error: {str(e)}")
-        st.info("Tip: Please verify that your LLM API key and model are properly configured in deployment secrets.")
+        st.info(_llm_error_tip(e))
         st.stop()
     p1.progress(85)
 
