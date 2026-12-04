@@ -11,6 +11,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.pdfmetrics import registerFontFamily
 from PIL import Image as PILImage
 from services.document_service import clean_company_name
+from services.currency_service import get_vendor_price_details
 
 def calculate_oadate(dt=None) -> float:
     """
@@ -203,11 +204,11 @@ def make_cell(text, style, color=None):
         return Paragraph(f"<font color='{color}'><b>{clean}</b></font>", style)
     return Paragraph(clean, style)
 
-def build_leaderboard_table(vendor_scores, usable_w):
+def build_leaderboard_table(vendor_scores, usable_w, preferred_currency="Document Default"):
     """
     Renders the Executive Vendor Compliance Leaderboard on Page 1.
-    Columns: Vendor Offer / Submission, Compliance %, Passed, Marginal / TBC, Failed.
-    Formatted to fit exact usable width with text strictly >= 10 pt.
+    Columns: Vendor Offer / Submission, Compliance %, Passed, Marginal / TBC, Failed,
+    Quoted Price, Original Currency, ROE.
     """
     hdr_style = ParagraphStyle('LdHdr', fontName=FONT_BOLD, fontSize=10, leading=13, textColor=colors.whitesmoke)
     row_style = ParagraphStyle('LdRow', fontName=FONT_NORMAL, fontSize=10, leading=13, textColor=colors.HexColor("#2D3748"))
@@ -217,28 +218,55 @@ def build_leaderboard_table(vendor_scores, usable_w):
         Paragraph("<b>Compliance %</b>", hdr_style),
         Paragraph("<b>Passed</b>", hdr_style),
         Paragraph("<b>Marginal / TBC</b>", hdr_style),
-        Paragraph("<b>Failed</b>", hdr_style)
+        Paragraph("<b>Failed</b>", hdr_style),
+        Paragraph("<b>Quoted Price</b>", hdr_style),
+        Paragraph("<b>Original Currency</b>", hdr_style),
+        Paragraph("<b>ROE</b>", hdr_style)
     ]]
     for v in vendor_scores:
         c_name = clean_company_name(v.get("vendor_name", "Vendor"))
         pct = v.get("compliance_percent", 0.0)
         c = "#2E7D32" if pct >= 80 else ("#D97706" if pct >= 50 else "#C62828")
+        # Format quoted price (converted to preferred currency)
+        price_amount = v.get("price_amount")
+        price_currency = v.get("price_currency")
+        price_raw = v.get("price_raw")
+        price_details = get_vendor_price_details(
+            float(price_amount) if price_amount is not None else None,
+            price_currency,
+            price_raw,
+            preferred_currency,
+        )
         table_data.append([
             Paragraph(f"<b>{c_name}</b>", row_style),
             Paragraph(f"<font color='{c}'><b>{pct}%</b></font>", row_style),
             Paragraph(str(v.get("passed_count", 0)), row_style),
             Paragraph(str(v.get("marginal_count", 0)), row_style),
-            Paragraph(str(v.get("failed_count", 0)), row_style)
+            Paragraph(str(v.get("failed_count", 0)), row_style),
+            Paragraph(price_details["default_price_str"], row_style),
+            Paragraph(
+                f"{price_details['original_symbol']}{price_details['original_amount']:,.0f}"
+                if price_details["original_amount"] is not None
+                else price_details["original_currency"],
+                row_style
+            ),
+            Paragraph(f"{price_details['roe']:.4f}", row_style),
         ])
 
     if usable_w < 600:
-        w_stat = 78
-        w_comp = usable_w - (w_stat * 4)
-        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat]
+        w_stat = 70
+        w_price = 88
+        w_cur = 60
+        w_roe = 50
+        w_comp = usable_w - (w_stat * 4) - w_price - w_cur - w_roe
+        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat, w_price, w_cur, w_roe]
     else:
-        w_stat = 115
-        w_comp = usable_w - (w_stat * 4)
-        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat]
+        w_stat = 105
+        w_price = 110
+        w_cur = 80
+        w_roe = 60
+        w_comp = usable_w - (w_stat * 4) - w_price - w_cur - w_roe
+        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat, w_price, w_cur, w_roe]
 
     t = Table(table_data, colWidths=col_widths)
     t.setStyle(TableStyle([
@@ -429,7 +457,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
     return tables
 
 
-def generate_pdf_report(output_filename, data, logo_path=None):
+def generate_pdf_report(output_filename, data, logo_path=None, preferred_currency="Document Default"):
     # Determine number of vendor columns
     vendor_names = []
     for v in data.get("vendor_scores", []):
@@ -565,7 +593,7 @@ def generate_pdf_report(output_filename, data, logo_path=None):
     if v_scores:
         story.append(Paragraph("Vendor Compliance Adjudication Leaderboard", h2_style))
         story.append(Spacer(1, 3))
-        story.append(build_leaderboard_table(v_scores, usable_w))
+        story.append(build_leaderboard_table(v_scores, usable_w, preferred_currency))
         story.append(Spacer(1, 6))
 
     ambiguities = data.get("specification_ambiguities", [])

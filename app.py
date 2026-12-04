@@ -8,8 +8,75 @@ import services.document_service
 import services.ai_service
 import services.report_service
 import services.extraction_view
+import streamlit.components.v1 as components
+from services.currency_service import format_converted_price, CURRENCY_SYMBOLS
 
-# Always reload service modules and config so edits take effect immediately
+# --- Currency auto-detection constants (client-side, privacy-safe) ---
+_CURRENCY_OPTION_LIST = [
+    "Document Default (Currency used by Specification)",
+    "AED - UAE Dirham (AED)",
+    "AUD - Australian Dollar (A$)",
+    "CAD - Canadian Dollar (C$)",
+    "CNY - Chinese Yuan (¥)",
+    "EUR - Euro (€)",
+    "GBP - British Pound (£)",
+    "JPY - Japanese Yen (¥)",
+    "USD - US Dollar ($)",
+    "ZAR - Rand (R)",
+]
+_CURRENCY_ISO_TO_OPTION = {
+    "AED": "AED - UAE Dirham (AED)",
+    "AUD": "AUD - Australian Dollar (A$)",
+    "CAD": "CAD - Canadian Dollar (C$)",
+    "CNY": "CNY - Chinese Yuan (¥)",
+    "EUR": "EUR - Euro (€)",
+    "GBP": "GBP - British Pound (£)",
+    "JPY": "JPY - Japanese Yen (¥)",
+    "USD": "USD - US Dollar ($)",
+    "ZAR": "ZAR - Rand (R)",
+}
+
+st.set_page_config(layout="wide", page_title="COMPèRE - HVAC Technical Compliance Terminal")
+
+# --- Client-side currency auto-detection (no IP, uses browser Intl API) ---
+# Only runs if the 'detected_currency' query param is not already present
+components.html("""
+<script>
+(function() {
+  if (!window.location.search.includes('detected_currency=')) {
+    var cur = (Intl.NumberFormat && Intl.NumberFormat().resolvedOptions) ? Intl.NumberFormat().resolvedOptions().currency : null;
+    if (cur) {
+      var url = window.location.href.split('?')[0] + '?detected_currency=' + cur;
+      window.location.replace(url);
+    }
+  }
+})();
+</script>
+""", height=0)
+
+# --- Consume client-side detected currency (if any) ---
+if hasattr(st, "query_params"):
+    _detected_currency = st.query_params.get("detected_currency", "")
+else:
+    _detected_currency = ""
+
+if _detected_currency:
+    if _detected_currency in _CURRENCY_ISO_TO_OPTION:
+        st.session_state["detected_currency"] = _detected_currency
+    else:
+        st.warning(f"Currency code '{_detected_currency}' is not supported. Prices will be shown in the document's original currency.")
+
+# Manual checkbox override for the detected currency
+use_detected = st.checkbox(
+    f"Use detected currency ({st.session_state.get('detected_currency', 'Document Default')}) for all prices",
+    value=True,
+    key="chk_use_detected_currency"
+)
+if use_detected:
+    st.session_state["user_pref_currency"] = _CURRENCY_ISO_TO_OPTION.get(
+        st.session_state.get("detected_currency", "Document Default"), _CURRENCY_OPTION_LIST[0]
+    )
+
 importlib.reload(config)
 importlib.reload(services.document_service)
 importlib.reload(services.ai_service)
@@ -20,8 +87,50 @@ from services.document_service import extract_document_text, extract_multiple_do
 from services.ai_service import compare_spec_with_offers, _llm_error_tip
 from services.report_service import generate_pdf_report
 from services.extraction_view import render_standalone_extraction
+from services.currency_service import format_converted_price, CURRENCY_SYMBOLS, format_vendor_quoted_price, get_vendor_price_details
+
+# --- Currency auto-detection constants (client-side, privacy-safe) ---
+_CURRENCY_OPTION_LIST = [
+    "Document Default (Currency used by Specification)",
+    "AED - UAE Dirham (AED)",
+    "AUD - Australian Dollar (A$)",
+    "CAD - Canadian Dollar (C$)",
+    "CNY - Chinese Yuan (¥)",
+    "EUR - Euro (€)",
+    "GBP - British Pound (£)",
+    "JPY - Japanese Yen (¥)",
+    "USD - US Dollar ($)",
+    "ZAR - Rand (R)",
+]
+_CURRENCY_ISO_TO_OPTION = {
+    "AED": "AED - UAE Dirham (AED)",
+    "AUD": "AUD - Australian Dollar (A$)",
+    "CAD": "CAD - Canadian Dollar (C$)",
+    "CNY": "CNY - Chinese Yuan (¥)",
+    "EUR": "EUR - Euro (€)",
+    "GBP": "GBP - British Pound (£)",
+    "JPY": "JPY - Japanese Yen (¥)",
+    "USD": "USD - US Dollar ($)",
+    "ZAR": "ZAR - Rand (R)",
+}
 
 st.set_page_config(layout="wide", page_title="COMPèRE - HVAC Technical Compliance Terminal")
+
+# --- Client-side currency auto-detection (no IP, uses browser Intl API) ---
+# Only runs if the 'detected_currency' query param is not already present
+components.html("""
+<script>
+(function() {
+  if (!window.location.search.includes('detected_currency=')) {
+    var cur = (Intl.NumberFormat && Intl.NumberFormat().resolvedOptions) ? Intl.NumberFormat().resolvedOptions().currency : null;
+    if (cur) {
+      var url = window.location.href.split('?')[0] + '?detected_currency=' + cur;
+      window.location.replace(url);
+    }
+  }
+})();
+</script>
+""", height=0)
 
 # Professional Corporate Styling: High contrast, dark demarcated tiers, prominent actions
 st.markdown("""
@@ -407,15 +516,43 @@ with col_prefs_box:
                     "Split Units and ducted splits <10kW",
                     "Cassettes. <10kW"
                 ]
-                
-                chk_all = st.checkbox("Select All Equipment Categories", value=True, key="chk_scope_all")
+
+                # Initialize session state for scope checkboxes
+                if "chk_scope_all" not in st.session_state:
+                    st.session_state["chk_scope_all"] = True
+                for item in EQUIPMENT_SCOPE_ITEMS:
+                    key = f"chk_{item}"
+                    if key not in st.session_state:
+                        st.session_state[key] = True
+
+                def _on_select_all_change():
+                    val = st.session_state["chk_scope_all"]
+                    for it in EQUIPMENT_SCOPE_ITEMS:
+                        st.session_state[f"chk_{it}"] = val
+
+                def _on_scope_item_change():
+                    st.session_state["chk_scope_all"] = all(
+                        st.session_state.get(f"chk_{it}", False) for it in EQUIPMENT_SCOPE_ITEMS
+                    )
+
+                st.checkbox(
+                    "Select All Equipment Categories",
+                    key="chk_scope_all",
+                    on_change=_on_select_all_change,
+                )
+
                 selected_scopes = []
                 for item in EQUIPMENT_SCOPE_ITEMS:
-                    val = st.checkbox(item, value=chk_all, key=f"chk_{item}")
-                    if val:
+                    if st.checkbox(
+                        item, key=f"chk_{item}", on_change=_on_scope_item_change
+                    ):
                         selected_scopes.append(item)
-                
-                scope_choice = selected_scopes if len(selected_scopes) > 0 else EQUIPMENT_SCOPE_ITEMS
+
+                # If "Select All" is active, everything is selected; otherwise use individual selections
+                if st.session_state["chk_scope_all"]:
+                    scope_choice = EQUIPMENT_SCOPE_ITEMS
+                else:
+                    scope_choice = selected_scopes
 
         with p_col2:
             with st.container(border=True):
@@ -638,7 +775,14 @@ if btn_execute:
     with status_box.container():
         st.write("*Generating corporate compliance ledger and dynamic pagination...*")
     report_out = os.path.join("uploads", "Compliance_Report.pdf")
-    generate_pdf_report(report_out, results, logo_path)
+    generate_pdf_report(
+        report_out,
+        results,
+        logo_path,
+        preferred_currency=st.session_state.get("user_preferences", {}).get(
+            "preferred_currency", "Document Default"
+        ),
+    )
     
     with open(report_out, "rb") as f:
         pdf_bytes = f.read()
@@ -710,14 +854,35 @@ if results_to_display:
             col_target = cols[idx % len(cols)]
             with col_target:
                 pct = score_info.get("compliance_percent", 0.0)
+                # Format price for metric delta (convert to preferred currency)
+                price_amount = score_info.get("price_amount")
+                price_currency = score_info.get("price_currency")
+                price_raw = score_info.get("price_raw")
+                preferred_currency = st.session_state.get("user_preferences", {}).get(
+                    "preferred_currency", "Document Default"
+                )
+                price_details = get_vendor_price_details(
+                    float(price_amount) if price_amount is not None else None,
+                    price_currency,
+                    price_raw,
+                    preferred_currency,
+                )
+                price_str = price_details["default_price_str"]
                 st.metric(
                     label=c_name,
                     value=f"{pct}%",
-                    delta=f"{score_info.get('passed_count', 0)} Pass | {score_info.get('marginal_count', 0)} TBC | {score_info.get('failed_count', 0)} Fail"
+                    delta=f"{score_info.get('passed_count', 0)} Pass | {score_info.get('marginal_count', 0)} TBC | {score_info.get('failed_count', 0)} Fail | Price: {price_str}"
                 )
             clean_scores.append({
                 "Vendor Offer / Submission": c_name,
                 "Compliance %": f"{pct}%",
+                "Quoted Price": price_str,
+                "Original Currency": (
+                    f"{price_details['original_symbol']}{price_details['original_amount']:,.0f}"
+                    if price_details["original_amount"] is not None
+                    else price_details["original_currency"]
+                ),
+                "ROE": f"{price_details['roe']:.4f}",
                 "Passed": score_info.get("passed_count", 0),
                 "Marginal / TBC": score_info.get("marginal_count", 0),
                 "Failed": score_info.get("failed_count", 0)

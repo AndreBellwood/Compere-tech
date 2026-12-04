@@ -8,6 +8,69 @@ from services.document_service import clean_company_name, extract_document_clues
 from services.currency_service import get_live_rates
 
 
+def _extract_price_from_text(text: str) -> dict:
+    """
+    Extracts a quoted price / contract value from vendor offer text.
+    Returns {"amount": float, "currency": str, "raw": str} or {"amount": None, ...} if none found.
+    Looks for patterns like: R 1,234,567, ZAR 1,234,567, USD 500,000, $500,000, €450,000, etc.
+    """
+    if not text:
+        return {"amount": None, "currency": None, "raw": None}
+
+    # Currency symbol / code prefixes
+    currency_map = {
+        r'\bZAR\b': 'ZAR',
+        r'\bR\b': 'ZAR',
+        r'\bUSD\b': 'USD',
+        r'\bUS\$\b': 'USD',
+        r'\$\b': 'USD',
+        r'\bEUR\b': 'EUR',
+        r'€\b': 'EUR',
+        r'\bGBP\b': 'GBP',
+        r'£\b': 'GBP',
+        r'\bAED\b': 'AED',
+        r'\bJPY\b': 'JPY',
+        r'¥\b': 'JPY',
+    }
+
+    # Patterns: currency + number, or number + currency
+    number_pat = r'[\d][\d,\s]*\.?\d*'
+    patterns = []
+
+    for cur_re, cur_code in currency_map.items():
+        patterns.append((re.compile(fr'{cur_re}\s*({number_pat})', re.IGNORECASE), cur_code))
+        patterns.append((re.compile(fr'({number_pat})\s*{cur_re}', re.IGNORECASE), cur_code))
+
+    # Bare number with comma (likely a price) - low priority
+    bare_pat = re.compile(rf'\b({number_pat})\b')
+
+    best = None
+    for pat, cur_code in patterns:
+        m = pat.search(text)
+        if m:
+            raw_num = m.group(1)
+            try:
+                amount = float(raw_num.replace(',', '').replace(' ', ''))
+            except ValueError:
+                continue
+            if best is None or amount > best["amount"]:
+                best = {"amount": amount, "currency": cur_code, "raw": m.group(0)}
+
+    # Fallback: bare large number (>= 1000) likely a price
+    if best is None:
+        for m in bare_pat.finditer(text):
+            raw_num = m.group(1)
+            try:
+                amount = float(raw_num.replace(',', '').replace(' ', ''))
+            except ValueError:
+                continue
+            if amount >= 1000:
+                if best is None or amount > best["amount"]:
+                    best = {"amount": amount, "currency": None, "raw": m.group(0)}
+
+    return best or {"amount": None, "currency": None, "raw": None}
+
+
 def get_ai_client():
     """Dynamically reloads config to pick up runtime updates to API keys/models.
     Returns (client, model_name, provider). Both OpenRouter and Gemini use the OpenAI-compatible client."""
@@ -561,74 +624,211 @@ Return your evaluation strictly as a valid JSON object matching this structure:
     # Sanitize Executive Summary Narrative (Dynamic substitution: clean vendor names instead of filenames)
     exec_summary = data.get("executive_summary", "")
     if exec_summary and isinstance(exec_summary, str):
+        # 1. Replace filename-based vendor references with clean vendor names
         for old_fn, clean_vn in sorted(vendor_alias_map.items(), key=lambda item: len(item[0]), reverse=True):
             if len(old_fn) >= 4 and old_fn.lower() != clean_vn.lower() and (not proj_name or old_fn.lower() not in proj_name.lower()):
                 exec_summary = re.sub(re.escape(old_fn), clean_vn, exec_summary, flags=re.IGNORECASE)
                 exec_summary = re.sub(re.escape(os.path.splitext(old_fn)[0]), clean_vn, exec_summary, flags=re.IGNORECASE)
-        # If project name words were mistakenly used as a vendor subject in the narrative, replace with unassigned vendor
+
+        # 2. Replace project-name tokens used as vendor subjects in the narrative
         if proj_name:
-            for pt in [w for w in re.split(r'[\s_\-,.]+', proj_name) if len(w) >= 4 and w.lower() not in {"refurbishment", "project", "specification"}]:
-                unassigned = [kv for kv in known_vendors_list if kv.lower() not in exec_summary.lower()]
-                if unassigned:
-                    exec_summary = re.sub(r'\b' + re.escape(pt) + r'\b\s+(omits|deviates|prices|offers|submits|fails|excludes|proposes|is)\b', rf'{unassigned[0]} \1', exec_summary, flags=re.IGNORECASE)
+            proj_tokens = set()
+            proj_tokens.add(proj_name)
+            for w in re.split(r'[\s_\-,.]+', proj_name):
+                if len(w) >= 3 and w.lower() not in {
+                    "refurbishment", "project", "specification", "and", "for",
+                    "the", "with", "from", "of", "upgrade", "modernization"
+                }:
+                    proj_tokens.add(w)
+                    proj_tokens.add(f"the{w}")
+                    proj_tokens.add(f"The {w}")
+
+            verb_pattern = r'(omits|deviates|prices|offers|submits|fails|excludes|proposes|is|has|provides|delivers|meets|exceeds|falls|lacks|includes|specifies|states|confirms|rejects|accepts|notes|reports|claims|asserts|indicates|shows|demonstrates|delivers|represents|falls|lags|misses|breaches|violates)'
+
+            unassigned_pool = [kv for kv in known_vendors_list if kv.lower() not in exec_summary.lower()]
+            if unassigned_pool:
+                replacement_idx = 0
+                for variant in sorted(proj_tokens, key=len, reverse=True):
+                    if len(variant) < 3:
+                        continue
+                    pattern = re.compile(
+                        r'\b' + re.escape(variant) + r'\b\.?\s+' + verb_pattern,
+                        flags=re.IGNORECASE
+                    )
+                    while True:
+                        match = pattern.search(exec_summary)
+                        if not match:
+                            break
+                        replacement_vendor = unassigned_pool[replacement_idx % len(unassigned_pool)]
+                        replacement_idx += 1
+                        start, end = match.span()
+                        exec_summary = exec_summary[:start] + f'{replacement_vendor} {match.group(1)}' + exec_summary[end:]
+
+        # 3. Collapse repeated adjacent fragments (e.g. "The Square. The Square. The Square.")
+        changed = True
+        while changed:
+            changed = False
+            m = re.search(r'\b([A-Za-z][A-Za-z0-9&\- ]{2,40})\.\s+\1\b', exec_summary)
+            if m:
+                exec_summary = exec_summary[:m.start()] + m.group(1) + '.' + exec_summary[m.end():]
+                changed = True
+
         data["executive_summary"] = exec_summary
 
     # Calculate automated percentage compliance scores for each identified offer column
-    calculate_vendor_scores(data, clean_columns)
+    calculate_vendor_scores(data, clean_columns, proj_name)
+
+    # Attach quoted price / contract value to each vendor score row (for leaderboard pricing)
+    vendor_price_map = {}
+
+    def _add_price_keys(name, price_info):
+        """Register price info under multiple keys so vendor-name variations match."""
+        if not name:
+            return
+        cleaned = clean_company_name(name, proj_name)
+        candidates = set()
+        for cand in (cleaned, str(name).strip()):
+            c = cand.strip().lower()
+            if not c:
+                continue
+            candidates.add(c)
+            # Also register the first significant token so 'Rain RAIN' matches 'Rain'
+            toks = [t for t in re.split(r"[^a-z0-9]+", c) if t]
+            if toks:
+                candidates.add(toks[0])
+        for cand in candidates:
+            vendor_price_map.setdefault(cand, price_info)
+
+    for v in vendor_offers:
+        price_info = _extract_price_from_text(v.get("text", ""))
+        _add_price_keys(v.get("vendor_name", ""), price_info)
+        fn_stem = os.path.splitext(v.get("filename", ""))[0]
+        _add_price_keys(fn_stem, price_info)
+
+    def _lookup_price(name):
+        if not name:
+            return {"amount": None, "currency": None, "raw": None}
+        cleaned = clean_company_name(name, proj_name)
+        # Build candidates in priority order: exact names first, then first-token fallbacks.
+        lookup_keys = []
+        def _push(k):
+            if k and k not in lookup_keys:
+                lookup_keys.append(k)
+        for cand in (cleaned, str(name).strip()):
+            _push(cand.strip().lower())
+        for cand in (cleaned, str(name).strip()):
+            toks = [t for t in re.split(r"[^a-z0-9]+", cand.strip().lower()) if t]
+            if toks:
+                _push(toks[0])
+        for key in lookup_keys:
+            if key in vendor_price_map:
+                return vendor_price_map[key]
+        return {"amount": None, "currency": None, "raw": None}
+
+    for vrow in data.get("vendor_scores", []):
+        price_info = _lookup_price(vrow.get("vendor_name", ""))
+        vrow["price_amount"] = price_info.get("amount")
+        vrow["price_currency"] = price_info.get("currency")
+        vrow["price_raw"] = price_info.get("raw")
     return data
 
 
-def calculate_vendor_scores(data: dict, vendor_names: list):
+def calculate_vendor_scores(data: dict, vendor_names: list, project_name: str = ""):
     """
     Calculates numerical % compliance scores for each vendor / offer column across evaluated parameters.
     Score = (Passed + 0.5 * Marginal) / Total * 100
+
+    Vendors whose cleaned names collapse to the same canonical key (case-insensitive,
+    project-name tokens stripped) are MERGED into a single leaderboard entry so the
+    report never shows duplicate rows for the same logical vendor.
     """
-    all_vendors = list(vendor_names)
-    
-    # Ensure all vendors appearing in units are included
+    def _canonical(name: str) -> str:
+        return clean_company_name(name, project_name).lower().strip()
+
+    def _display(name: str) -> str:
+        return clean_company_name(name, project_name)
+
+    # Build ordered list of unique canonical vendors (first-seen display name wins)
+    canonical_order = []          # list of canonical keys in first-seen order
+    canonical_display = {}        # canonical key -> display name
+    for v in vendor_names:
+        ck = _canonical(v)
+        if ck and ck not in canonical_display:
+            canonical_display[ck] = _display(v)
+            canonical_order.append(ck)
+
     for unit in data.get("units", []):
         for param in unit.get("parameters", []):
             for vk in param.get("vendors", {}).keys():
-                c_vk = clean_company_name(vk)
-                if c_vk and c_vk not in all_vendors:
-                    all_vendors.append(c_vk)
+                ck = _canonical(vk)
+                if ck and ck not in canonical_display:
+                    canonical_display[ck] = _display(vk)
+                    canonical_order.append(ck)
 
     for row in data.get("scope_table", []):
         for vk in row.get("vendors", {}).keys():
-            c_vk = clean_company_name(vk)
-            if c_vk and c_vk not in all_vendors:
-                all_vendors.append(c_vk)
+            ck = _canonical(vk)
+            if ck and ck not in canonical_display:
+                canonical_display[ck] = _display(vk)
+                canonical_order.append(ck)
 
-    scores = {v: {"passed": 0, "marginal": 0, "failed": 0, "total": 0} for v in all_vendors}
+    scores = {ck: {"passed": 0, "marginal": 0, "failed": 0, "total": 0} for ck in canonical_order}
 
-    # Tally from units
+    # Tally from units (merge by canonical key)
     for unit in data.get("units", []):
         for param in unit.get("parameters", []):
             vendors_dict = param.get("vendors", {})
             for v_name, v_data in vendors_dict.items():
-                c_name = clean_company_name(v_name)
-                if c_name not in scores:
-                    scores[c_name] = {"passed": 0, "marginal": 0, "failed": 0, "total": 0}
+                ck = _canonical(v_name)
+                if not ck:
+                    continue
+                if ck not in scores:
+                    scores[ck] = {"passed": 0, "marginal": 0, "failed": 0, "total": 0}
+                    canonical_order.append(ck)
+                    canonical_display[ck] = _display(v_name)
                 status = str(v_data.get("status", "")).lower()
-                scores[c_name]["total"] += 1
+                scores[ck]["total"] += 1
                 if "marginal" in status or "confirm" in status or "tbc" in status or "option" in status or "oversiz" in status:
-                    scores[c_name]["marginal"] += 1
+                    scores[ck]["marginal"] += 1
                 elif "non" in status or "fail" in status or "reject" in status or "exclud" in status:
-                    scores[c_name]["failed"] += 1
+                    scores[ck]["failed"] += 1
                 elif "compliant" in status or "pass" in status or "meet" in status:
-                    scores[c_name]["passed"] += 1
+                    scores[ck]["passed"] += 1
                 else:
-                    scores[c_name]["marginal"] += 1
+                    scores[ck]["marginal"] += 1
 
     vendor_summary = []
-    for v_name, counts in scores.items():
+    seen_display = set()
+    for ck in canonical_order:
+        counts = scores[ck]
         total = counts["total"]
+        # Skip vendors with no evaluated parameters (placeholder rows with 0/0/0)
+        if total == 0:
+            continue
         if total > 0:
             pct = round(((counts["passed"] + 0.5 * counts["marginal"]) / total) * 100, 1)
         else:
             pct = 0.0
+        display_name = canonical_display.get(ck, ck)
+        # Deduplicate by display name: keep the entry with the most evaluated parameters
+        if display_name in seen_display:
+            # Replace existing entry if this one has more data
+            for i, existing in enumerate(vendor_summary):
+                if existing["vendor_name"] == display_name:
+                    if total > existing["total_count"]:
+                        vendor_summary[i] = {
+                            "vendor_name": display_name,
+                            "compliance_percent": pct,
+                            "passed_count": counts["passed"],
+                            "marginal_count": counts["marginal"],
+                            "failed_count": counts["failed"],
+                            "total_count": total
+                        }
+                    break
+            continue
+        seen_display.add(display_name)
         vendor_summary.append({
-            "vendor_name": v_name,
+            "vendor_name": display_name,
             "compliance_percent": pct,
             "passed_count": counts["passed"],
             "marginal_count": counts["marginal"],
