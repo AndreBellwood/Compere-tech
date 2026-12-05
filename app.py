@@ -1,6 +1,7 @@
 import streamlit as st
 import os
 import time
+import threading
 import importlib
 import pandas as pd
 import config
@@ -88,6 +89,40 @@ from services.ai_service import compare_spec_with_offers, _llm_error_tip
 from services.report_service import generate_pdf_report
 from services.extraction_view import render_standalone_extraction
 from services.currency_service import format_converted_price, CURRENCY_SYMBOLS, format_vendor_quoted_price, get_vendor_price_details
+
+def format_duration(seconds: float) -> str:
+    """Formats a duration in seconds into a compact human string, e.g. '1m 30s' or '0:05:00'."""
+    total = int(max(0, round(seconds)))
+    if total >= 3600:
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    minutes, secs = divmod(total, 60)
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _estimate_llm_call_count(vendor_offers: list) -> int:
+    """Estimate expected LLM calls: 2 (header+scope) plus one per vendor batch."""
+    return 2 + len(vendor_offers or [])
+
+
+def estimate_ai_duration(vendor_offers: list, measured_extraction: float = 0.0) -> float:
+    """Estimated duration (seconds) of the AI cross-examination phase.
+
+    Option B: bases the estimate on measured document extraction time plus a
+    fixed per-vendor buffer, rather than counting "unit" substrings in raw text
+    (which grossly overestimated call counts on spec-heavy documents).
+    """
+    base = max(measured_extraction, 30.0)  # at least 30s for AI overhead
+    return base + len(vendor_offers or []) * 60.0  # 60s per vendor AI buffer
+
+
+def estimate_audit_duration(vendor_offers: list, measured_extraction: float = 0.0) -> float:
+    """Rough heuristic total audit duration (seconds) before measurements are available."""
+    n_vendors = len(vendor_offers) if vendor_offers else 0
+    return 20.0 + n_vendors * 5.0 + estimate_ai_duration(vendor_offers, measured_extraction)
 
 # --- Currency auto-detection constants (client-side, privacy-safe) ---
 _CURRENCY_OPTION_LIST = [
@@ -464,6 +499,8 @@ if "report_pdf_bytes" not in st.session_state:
     st.session_state["report_pdf_bytes"] = None
 if "report_pdf_filename" not in st.session_state:
     st.session_state["report_pdf_filename"] = "Compliance_Report.pdf"
+if "audit_done" not in st.session_state:
+    st.session_state["audit_done"] = False
 if "app_mode" not in st.session_state:
     st.session_state["app_mode"] = "audit"
 
@@ -713,6 +750,10 @@ if btn_execute:
     
     status_box = st.empty()
     p1 = st.progress(0)
+    timer_placeholder = st.empty()
+    progress_placeholder = st.empty()
+
+    exec_start = time.time()
 
     # 1. Save and extract specifications
     with status_box.container():
@@ -735,16 +776,36 @@ if btn_execute:
     # 2. Save and extract vendor offers
     vendor_offers = []
     total_offers = len(st.session_state["staged_offers"])
+    vendor_elapsed = {}
     for idx, (o_name, o_bytes) in enumerate(st.session_state["staged_offers"].items()):
         o_path = os.path.join("uploads", "offers", o_name)
         with open(o_path, "wb") as f:
             f.write(o_bytes)
         with status_box.container():
             st.write(f"*Extracting vendor offer ({idx+1}/{total_offers}): {o_name}...*")
+        v_start = time.time()
         v_text = extract_document_text(o_path)
+        v_elapsed = time.time() - v_start
+        vendor_elapsed[o_name] = v_elapsed
         v_custom_name = st.session_state.get("vendor_name_overrides", {}).get(o_name, o_name)
         vendor_offers.append({"filename": o_name, "vendor_name": v_custom_name, "text": v_text})
         p1.progress(15 + int(35 * (idx + 1) / total_offers))
+
+    # ---- Refined total estimate & per-vendor ETAs ----
+    measured_extraction = sum(vendor_elapsed.values())
+    total_est = estimate_ai_duration(vendor_offers, measured_extraction)
+    cumulative_elapsed = 0.0
+
+    vendor_eta_lines = []
+    for idx, v in enumerate(vendor_offers, start=1):
+        elapsed_i = vendor_elapsed.get(v["filename"], 0.0)
+        cumulative_elapsed += elapsed_i
+        remaining = max(0.0, total_est - cumulative_elapsed)
+        vendor_eta_lines.append(f"*Vendor {idx}/{len(vendor_offers)} ({v['vendor_name']}): ETA ~{format_duration(remaining)}*")
+    with status_box.container():
+        st.markdown(f"*Estimated time to complete: ~{format_duration(total_est)}*")
+        for line in vendor_eta_lines:
+            st.markdown(line)
 
     logo_path = None
     if logo_file:
@@ -755,20 +816,50 @@ if btn_execute:
     # 3. AI Compliance Cross-Examination
     with status_box.container():
         st.write("*Running multi-vendor cross-examination & unit normalization matrix...*")
-    
+
     user_prefs = st.session_state.get("user_preferences", {})
-    try:
-        results = compare_spec_with_offers(
-            spec_text, vendor_offers,
-            user_preferences=user_prefs,
-            specifier_company=st.session_state.get("specifier_company", "")
+
+    # Run the blocking LLM cross-examination in a worker thread so the main thread
+    # can keep the countdown timer ticking live while we wait for results.
+    ai_result = {}
+
+    def _run_ai_phase() -> None:
+        try:
+            ai_result["results"] = compare_spec_with_offers(
+                spec_text, vendor_offers,
+                user_preferences=user_prefs,
+                specifier_company=st.session_state.get("specifier_company", "")
+            )
+        except Exception as exc:  # noqa: BLE001 - re-raised on the main thread below
+            ai_result["error"] = exc
+
+    ai_thread = threading.Thread(target=_run_ai_phase, daemon=True)
+    ai_thread.start()
+
+    # Live countdown loop (main thread -> safe to write to Streamlit placeholders).
+    while ai_thread.is_alive():
+        elapsed_now = time.time() - exec_start
+        remaining_now = max(0.0, total_est - elapsed_now)
+        timer_placeholder.markdown(
+            f"*Elapsed: {format_duration(elapsed_now)} | Countdown: {format_duration(remaining_now)} remaining*"
         )
-    except Exception as e:
+        time.sleep(1)
+
+    ai_thread.join()
+
+    if "error" in ai_result:
         status_box.empty()
         p1.empty()
-        st.error(f"Compliance Audit Error: {str(e)}")
-        st.info(_llm_error_tip(e))
+        timer_placeholder.empty()
+        st.error(f"Compliance Audit Error: {str(ai_result['error'])}")
+        st.info(_llm_error_tip(ai_result["error"]))
         st.stop()
+
+    results = ai_result["results"]
+    elapsed_ai = time.time() - exec_start
+    timer_placeholder.markdown(
+        f"*Elapsed: {format_duration(elapsed_ai)} | Estimated: {format_duration(total_est)}*"
+    )
     p1.progress(85)
 
     # 4. Generate Corporate PDF Ledger
@@ -807,6 +898,11 @@ if btn_execute:
     p1.progress(100)
     status_box.empty()
     st.success("Adjudication Complete.")
+    st.session_state["audit_done"] = True
+    final_elapsed = time.time() - exec_start
+    timer_placeholder.markdown(
+        f"*Audit complete. Elapsed time: {format_duration(final_elapsed)} | Estimated time to complete: {format_duration(total_est)}*"
+    )
 
 # ─── DISPLAY RESULTS: PROFESSIONAL & OBJECTIVE ───
 results_to_display = st.session_state.get("audit_results")

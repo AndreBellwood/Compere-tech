@@ -579,7 +579,7 @@ Return your evaluation strictly as a valid JSON object matching this structure:
                     tier = clean_c[clean_c.find("("):clean_c.rfind(")")+1]
                     return f"{new_k} {tier}".strip()
                 return new_k
-        if not clean_c or (proj_name and clean_c.lower() in proj_name.lower()):
+        if not clean_c:
             assigned = [col.lower() for col in data.get("offer_columns", []) if col.lower() not in proj_name.lower()]
             for cand in known_vendors_list:
                 if cand.lower() not in assigned:
@@ -798,35 +798,14 @@ def calculate_vendor_scores(data: dict, vendor_names: list, project_name: str = 
                     scores[ck]["marginal"] += 1
 
     vendor_summary = []
-    seen_display = set()
     for ck in canonical_order:
         counts = scores[ck]
         total = counts["total"]
-        # Skip vendors with no evaluated parameters (placeholder rows with 0/0/0)
-        if total == 0:
-            continue
         if total > 0:
             pct = round(((counts["passed"] + 0.5 * counts["marginal"]) / total) * 100, 1)
         else:
             pct = 0.0
         display_name = canonical_display.get(ck, ck)
-        # Deduplicate by display name: keep the entry with the most evaluated parameters
-        if display_name in seen_display:
-            # Replace existing entry if this one has more data
-            for i, existing in enumerate(vendor_summary):
-                if existing["vendor_name"] == display_name:
-                    if total > existing["total_count"]:
-                        vendor_summary[i] = {
-                            "vendor_name": display_name,
-                            "compliance_percent": pct,
-                            "passed_count": counts["passed"],
-                            "marginal_count": counts["marginal"],
-                            "failed_count": counts["failed"],
-                            "total_count": total
-                        }
-                    break
-            continue
-        seen_display.add(display_name)
         vendor_summary.append({
             "vendor_name": display_name,
             "compliance_percent": pct,
