@@ -67,17 +67,6 @@ if _detected_currency:
     else:
         st.warning(f"Currency code '{_detected_currency}' is not supported. Prices will be shown in the document's original currency.")
 
-# Manual checkbox override for the detected currency
-use_detected = st.checkbox(
-    f"Use detected currency ({st.session_state.get('detected_currency', 'Document Default')}) for all prices",
-    value=True,
-    key="chk_use_detected_currency"
-)
-if use_detected:
-    st.session_state["user_pref_currency"] = _CURRENCY_ISO_TO_OPTION.get(
-        st.session_state.get("detected_currency", "Document Default"), _CURRENCY_OPTION_LIST[0]
-    )
-
 importlib.reload(config)
 importlib.reload(services.document_service)
 importlib.reload(services.ai_service)
@@ -149,23 +138,6 @@ _CURRENCY_ISO_TO_OPTION = {
     "ZAR": "ZAR - Rand (R)",
 }
 
-st.set_page_config(layout="wide", page_title="COMPèRE - HVAC Technical Compliance Terminal")
-
-# --- Client-side currency auto-detection (no IP, uses browser Intl API) ---
-# Only runs if the 'detected_currency' query param is not already present
-components.html("""
-<script>
-(function() {
-  if (!window.location.search.includes('detected_currency=')) {
-    var cur = (Intl.NumberFormat && Intl.NumberFormat().resolvedOptions) ? Intl.NumberFormat().resolvedOptions().currency : null;
-    if (cur) {
-      var url = window.location.href.split('?')[0] + '?detected_currency=' + cur;
-      window.location.replace(url);
-    }
-  }
-})();
-</script>
-""", height=0)
 
 # Professional Corporate Styling: High contrast, dark demarcated tiers, prominent actions
 st.markdown("""
@@ -465,7 +437,7 @@ if beta_access_code:
 
 col_title, col_site_link = st.columns([3, 1])
 with col_title:
-    st.title("COMPèRE - HVAC Technical Compliance Terminal")
+    st.title("COMPèRE - HVAC Technical Compliance Terminal [Beta v2.1.0]")
 with col_site_link:
     st.markdown("""
     <div style="text-align: right; padding-top: 1.2rem;">
@@ -594,6 +566,8 @@ with col_prefs_box:
         with p_col2:
             with st.container(border=True):
                 st.markdown("<span id='pref-subcard-marker'></span>", unsafe_allow_html=True)
+                _default_currency_option = _CURRENCY_ISO_TO_OPTION.get(st.session_state.get("detected_currency"), _CURRENCY_OPTION_LIST[0])
+                _currency_index = _CURRENCY_OPTION_LIST.index(_default_currency_option) if _default_currency_option in _CURRENCY_OPTION_LIST else 0
                 curr_choice = st.selectbox(
                     "Preferred Trading Currency",
                     options=[
@@ -608,7 +582,7 @@ with col_prefs_box:
                         "USD - US Dollar ($)",
                         "ZAR - Rand (R)"
                     ],
-                    index=0,
+                    index=_currency_index,
                     key="user_pref_currency",
                     help="All prices, rates, and costs for this session are converted at the daily spot rate and displayed in this currency."
                 )
