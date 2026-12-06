@@ -392,6 +392,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
                 if cname and cname not in vendor_names:
                     vendor_names.append(cname)
 
+
     chunk_size = 5 if is_landscape else 4
     chunks = [vendor_names[i:i + chunk_size] for i in range(0, len(vendor_names), chunk_size)]
     tables = []
