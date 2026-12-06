@@ -67,12 +67,6 @@ if _detected_currency:
     else:
         st.warning(f"Currency code '{_detected_currency}' is not supported. Prices will be shown in the document's original currency.")
 
-importlib.reload(config)
-importlib.reload(services.document_service)
-importlib.reload(services.ai_service)
-importlib.reload(services.report_service)
-importlib.reload(services.extraction_view)
-
 from services.document_service import extract_document_text, extract_multiple_documents, clean_company_name
 from services.ai_service import compare_spec_with_offers, _llm_error_tip
 from services.report_service import generate_pdf_report
