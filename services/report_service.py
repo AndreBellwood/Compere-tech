@@ -253,20 +253,18 @@ def build_leaderboard_table(vendor_scores, usable_w, preferred_currency="Documen
             Paragraph(f"{price_details['roe']:.4f}", row_style),
         ])
 
-    if usable_w < 600:
-        w_stat = 70
-        w_price = 88
-        w_cur = 60
-        w_roe = 50
-        w_comp = usable_w - (w_stat * 4) - w_price - w_cur - w_roe
-        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat, w_price, w_cur, w_roe]
-    else:
-        w_stat = 105
-        w_price = 110
-        w_cur = 80
-        w_roe = 60
-        w_comp = usable_w - (w_stat * 4) - w_price - w_cur - w_roe
-        col_widths = [w_comp, w_stat, w_stat, w_stat, w_stat, w_price, w_cur, w_roe]
+    # Proportional column widths that scale across portrait/landscape so no
+    # value column starves the vendor-name column. Sums to 1.00.
+    col_widths = [
+        usable_w * 0.27,   # Vendor Offer / Submission
+        usable_w * 0.095,  # Compliance %
+        usable_w * 0.055,  # Passed
+        usable_w * 0.105,  # Marginal / TBC
+        usable_w * 0.055,  # Failed
+        usable_w * 0.17,   # Quoted Price
+        usable_w * 0.15,   # Original Currency
+        usable_w * 0.10,   # ROE
+    ]
 
     t = Table(table_data, colWidths=col_widths)
     t.setStyle(TableStyle([

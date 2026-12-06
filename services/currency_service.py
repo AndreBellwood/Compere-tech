@@ -32,6 +32,16 @@ CURRENCY_SYMBOLS = {
 }
 
 
+def _fmt_price_number(amount: float) -> str:
+    """Format a price amount: drop decimal zeros for values > 100k,
+    otherwise keep 2 decimals for smaller amounts."""
+    if amount is None:
+        return "0"
+    if abs(amount) > 100000:
+        return f"{amount:,.0f}"
+    return f"{amount:,.2f}"
+
+
 def get_live_rates() -> dict:
     """
     Fetches real-time daily spot exchange rates relative to USD.
@@ -75,14 +85,14 @@ def format_converted_price(amount: float, from_curr: str, to_curr: str) -> str:
     """Formats converted price with original in brackets for engineering transparency."""
     if to_curr == "Document Default" or from_curr.upper() == to_curr.upper():
         sym = CURRENCY_SYMBOLS.get(from_curr.upper(), from_curr)
-        return f"{sym}{amount:,.2f}"
+        return f"{sym}{_fmt_price_number(amount)}"
 
     rate = get_exchange_rate(from_curr, to_curr)
     converted = amount * rate
     to_sym = CURRENCY_SYMBOLS.get(to_curr.upper(), to_curr)
     from_sym = CURRENCY_SYMBOLS.get(from_curr.upper(), from_curr)
 
-    return f"{to_sym}{converted:,.2f} [Orig: {from_sym}{amount:,.2f} @ {rate:.4f}]"
+    return f"{to_sym}{_fmt_price_number(converted)} [Orig: {from_sym}{_fmt_price_number(amount)} @ {rate:.4f}]"
 
 
 def _currency_symbol_from_raw(price_raw: str | None) -> str | None:
@@ -162,7 +172,7 @@ def get_vendor_price_details(price_amount: float, price_currency: str | None, pr
         rate = get_exchange_rate(from_curr, to_curr)
         converted = price_amount * rate
         return {
-            "default_price_str": f"{to_sym}{converted:,.2f}",
+            "default_price_str": f"{to_sym}{_fmt_price_number(converted)}",
             "original_currency": from_curr,
             "roe": rate,
             "original_amount": price_amount,
@@ -227,7 +237,7 @@ def format_vendor_quoted_price(price_amount: float, price_currency: str | None, 
     try:
         rate = get_exchange_rate(from_curr, to_curr)
         converted = price_amount * rate
-        return f"{to_sym}{converted:,.2f} [Orig: {from_sym}{price_amount:,.0f} @ {rate:.4f}]"
+        return f"{to_sym}{_fmt_price_number(converted)} [Orig: {from_sym}{price_amount:,.0f} @ {rate:.4f}]"
     except Exception:
         # Fallback: show original currency symbol + amount
         return f"{from_sym}{price_amount:,.0f}"
