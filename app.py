@@ -640,6 +640,7 @@ with st.container(border=True):
                 st.caption(f"• {s_name}")
             if st.button("Clear Specifications", key="btn_clear_specs"):
                 st.session_state["staged_specs"] = {}
+                st.session_state["spec_uploader"] = None
                 st.rerun()
 
     with col2:
@@ -681,6 +682,7 @@ with st.container(border=True):
             if st.button("Clear Offers", key="btn_clear_offers"):
                 st.session_state["staged_offers"] = {}
                 st.session_state["vendor_name_overrides"] = {}
+                st.session_state["offer_uploader"] = None
                 st.rerun()
 
     with col3:
@@ -957,17 +959,26 @@ if results_to_display:
     scope_rows = results_to_display.get("scope_table", [])
     if scope_rows:
         st.subheader("General Scope & Demarcation Matrix")
+        proj_name = results_to_display.get("project_name", "")
+        # Collect all vendor names from vendor_scores for consistent column set
+        all_vendors = [clean_company_name(v.get("vendor_name", ""), proj_name)
+                       for v in (results_to_display.get("vendor_scores", []) or [])
+                       if v.get("vendor_name")]
         flat_scope = []
         for r in scope_rows:
             row_dict = {
                 "Parameter": r.get("Parameter", ""),
                 "Specification Requirement": r.get("Spec_Requirement", "")
             }
+            vendor_map = {}
             if "vendors" in r:
                 for vn, vd in r["vendors"].items():
-                    clean_vn = clean_company_name(vn)
-                    row_dict[f"{clean_vn}"] = f"{vd.get('value', '—')} [{vd.get('status', '')}]"
-            elif "Offer_Value" in r:
+                    clean_vn = clean_company_name(vn, proj_name)
+                    vendor_map[clean_vn] = f"{vd.get('value', '—')} [{vd.get('status', '')}]"
+            # Ensure every vendor appears as a column (fill "—" when AI omitted data)
+            for av in all_vendors:
+                row_dict[av] = vendor_map.get(av, "— [No data]")
+            if "Offer_Value" in r:
                 row_dict["Supplier Offer"] = r.get("Offer_Value", "")
                 row_dict["Status"] = r.get("Status", "")
             flat_scope.append(row_dict)
@@ -981,17 +992,25 @@ if results_to_display:
             st.subheader(unit.get('unit_name', 'Equipment Unit'))
             unit_params = unit.get("parameters", [])
             if unit_params:
+                proj_name = results_to_display.get("project_name", "")
+                all_vendors = [clean_company_name(v.get("vendor_name", ""), proj_name)
+                               for v in (results_to_display.get("vendor_scores", []) or [])
+                               if v.get("vendor_name")]
                 flat_params = []
                 for p in unit_params:
                     row_dict = {
                         "Parameter": p.get("Parameter", ""),
                         "Specification Requirement": p.get("Spec_Requirement", "")
                     }
+                    vendor_map = {}
                     if "vendors" in p:
                         for vn, vd in p["vendors"].items():
-                            clean_vn = clean_company_name(vn)
-                            row_dict[f"{clean_vn}"] = f"{vd.get('value', '—')} [{vd.get('status', '')}]"
-                    elif "Offer_Value" in p:
+                            clean_vn = clean_company_name(vn, proj_name)
+                            vendor_map[clean_vn] = f"{vd.get('value', '—')} [{vd.get('status', '')}]"
+                    # Ensure every vendor appears as a column (fill "—" when AI omitted data)
+                    for av in all_vendors:
+                        row_dict[av] = vendor_map.get(av, "— [No data]")
+                    if "Offer_Value" in p:
                         row_dict["Supplier Offer"] = p.get("Offer_Value", "")
                         row_dict["Status"] = p.get("Status", "")
                     flat_params.append(row_dict)

@@ -333,7 +333,7 @@ def build_ambiguities_table(ambiguities: list, usable_w: float):
 
 
 
-def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style, usable_w=535, is_landscape=False, model_numbers=None):
+def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style, usable_w=535, is_landscape=False, model_numbers=None, proj_name=""):
     """
     Constructs multi-vendor comparison tables chunked into batches.
     Total width of each table strictly matches usable_w with text strictly >= 10 pt.
@@ -382,7 +382,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
     score_map = {}
     vendor_names = []
     for v in (vendor_scores or []):
-        cname = clean_company_name(v.get("vendor_name", ""))
+        cname = clean_company_name(v.get("vendor_name", ""), proj_name)
         score_map[cname] = v.get("compliance_percent", 0.0)
         if cname and cname not in vendor_names:
             vendor_names.append(cname)
@@ -390,7 +390,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
     if not vendor_names:
         for r in rows:
             for k in r.get("vendors", {}).keys():
-                cname = clean_company_name(k)
+                cname = clean_company_name(k, proj_name)
                 if cname and cname not in vendor_names:
                     vendor_names.append(cname)
 
@@ -655,7 +655,7 @@ def generate_pdf_report(output_filename, data, logo_path=None, preferred_currenc
             if unit_params:
                 story.append(Paragraph("Technical Parameter Matrix", h2_style))
                 story.append(Spacer(1, 3))
-                param_tables = build_parameter_tables(unit_params, v_scores, styles, cell_style, header_style, usable_w, is_landscape, model_numbers=unit.get("model_numbers", {}))
+                param_tables = build_parameter_tables(unit_params, v_scores, styles, cell_style, header_style, usable_w, is_landscape, model_numbers=unit.get("model_numbers", {}), proj_name=data.get("project_name", ""))
                 for p_idx, ptbl in enumerate(param_tables):
                     if p_idx > 0:
                         story.append(Spacer(1, 4))
