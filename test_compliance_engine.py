@@ -2,7 +2,8 @@ import os
 import sys
 from services.document_service import extract_document_text, clean_company_name, extract_document_clues
 from services.ai_service import compare_spec_with_offers
-from services.report_service import generate_pdf_report
+from services.report_service import generate_pdf_report, build_parameter_tables
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 TEST_SUITE_DIR = "Test_Suite"
 PREFERRED_SPEC = "Schedule_Refurbishment for TheSquare.pdf"
@@ -145,6 +146,12 @@ def test_pdf_report_with_project_and_split_offers():
                         }
                     }
                 ],
+                "model_numbers": {
+                    "AeroClima": "AC-AHU-200",
+                    "Carrier (Premium)": "CAR-30A-Premium",
+                    "Carrier (Budget)": "CAR-30A-Budget",
+                    "Trane": "TRA-EVOLUTION"
+                },
                 "discrepancies": {
                     "Carrier (Budget)": ["Coil capacity 48.0 kW is 14.9% below design duty."],
                     "Trane": ["Coil oversized by 17.9% (>15% review)."]
@@ -209,6 +216,24 @@ def test_pdf_report_with_project_and_split_offers():
                                 assert size >= 9.9, f"Page {page_idx+1} span '{text}' has font size {size} < 10 pt!"
 
     print("[PASS] 4 Vendors successfully generated in A4 PORTRAIT mode with strictly >= 10 pt text, Page 1 Date stamp, and Page 2+ bottom right 8 pt Serial.")
+
+    # Model numbers must appear in the parameter matrix (left-hand row), never in page/unit headings.
+    # Note: long model numbers may wrap across lines in narrow columns, so normalize newlines.
+    flat_text = text4.replace("\n", "")
+    for model in ["AC-AHU-200", "CAR-30A-Premium", "CAR-30A-Budget", "TRA-EVOLUTION"]:
+        assert model in flat_text, f"Model number {model} must appear in the parameter matrix table"
+    # Verify unit title heading does not embed model numbers
+    unit_page_text = ""
+    for page in doc4:
+        t = page.get_text()
+        if "Unit 2: Primary Air Handling Unit" in t:
+            unit_page_text = t
+            break
+    assert unit_page_text, "Unit page must be present in the report"
+    heading_line = unit_page_text.split("\n")[0] if unit_page_text else ""
+    for model in ["AC-AHU-200", "CAR-30A-Premium", "CAR-30A-Budget", "TRA-EVOLUTION"]:
+        assert model not in heading_line, f"Model {model} must not appear in the unit page heading"
+    print("[VERIFIED] Model numbers present in matrix table; absent from unit/page headings.")
 
     # 5 Vendors -> MUST BE A4 LANDSCAPE
     mock_data_5 = dict(mock_data)
@@ -287,7 +312,89 @@ def test_live_ai_audit():
     except Exception as e:
         raise AssertionError(f"Live AI audit failed: {e}") from e
 
+
+def _cell_text(c):
+    return c.text if hasattr(c, "text") else str(c)
+
+
+def test_case_insensitive_vendor_lookup():
+    """Vendor name casing mismatches between scores and parameter dicts must not render as em-dash."""
+    print("\n=== TEST: Case-Insensitive Vendor Lookup ===")
+    styles = getSampleStyleSheet()
+    cell = ParagraphStyle("c", parent=styles["Normal"], fontSize=10, leading=13)
+    hdr = ParagraphStyle("h", parent=styles["Normal"], fontSize=10, leading=13)
+    vs = [
+        {"vendor_name": "Alpha", "compliance_percent": 98.5},
+        {"vendor_name": "Rain", "compliance_percent": 90.9},
+    ]
+    rows = [
+        {
+            "Parameter": "Total Cooling Capacity",
+            "Spec_Requirement": "113.3 kW",
+            "vendors": {
+                "Alpha": {"value": "113.3 kW", "status": "Compliant"},
+                "RAIN": {"value": "113.3 kW", "status": "Compliant"},  # uppercase key vs 'Rain' in scores
+            },
+        },
+    ]
+    tabs = build_parameter_tables(rows, vs, styles, cell, hdr, 535, False)
+    assert len(tabs) == 1
+    all_text = " ".join(_cell_text(c) for row in tabs[0]._cellvalues for c in row)
+    assert "113.3 kW" in all_text, f"Expected 113.3 kW values present, got: {all_text!r}"
+    print("[PASS] Case-insensitive vendor lookup renders values (no em-dash) for Alpha/RAIN casing mismatch.")
+
+
+def test_model_numbers_row_rendering():
+    """build_parameter_tables must render an 'Offered Model' row with per-vendor model numbers."""
+    print("\n=== TEST: Model Numbers Row Rendering ===")
+    styles = getSampleStyleSheet()
+    cell = ParagraphStyle("c", parent=styles["Normal"], fontSize=10, leading=13)
+    hdr = ParagraphStyle("h", parent=styles["Normal"], fontSize=10, leading=13)
+    vs = [
+        {"vendor_name": "Alpha", "compliance_percent": 98.5},
+        {"vendor_name": "Rain", "compliance_percent": 90.9},
+    ]
+    rows = [
+        {
+            "Parameter": "Total Cooling Capacity",
+            "Spec_Requirement": "113.3 kW",
+            "vendors": {
+                "Alpha": {"value": "113.3 kW", "status": "Compliant"},
+                "Rain": {"value": "113.3 kW", "status": "Compliant"},
+            },
+        },
+        {
+            "Parameter": "Supply Airflow",
+            "Spec_Requirement": "4.52 l/s",
+            "vendors": {
+                "Alpha": {"value": "4.52 l/s", "status": "Compliant"},
+                "Rain": {"value": "4.52 l/s", "status": "Compliant"},
+            },
+        },
+    ]
+    model_numbers = {
+        "Alpha": "AHX-AHU113",
+        "Rain": "RN-CW113",
+    }
+    tabs = build_parameter_tables(rows, vs, styles, cell, hdr, 535, False, model_numbers=model_numbers)
+    assert len(tabs) == 1
+    model_row_found = False
+    for row in tabs[0]._cellvalues:
+        first = _cell_text(row[0])
+        if "Offered Model" in first:
+            model_row_found = True
+            row_text = " ".join(_cell_text(c) for c in row)
+            assert "AHX-AHU113" in row_text, f"Alpha model number missing: {row_text!r}"
+            assert "RN-CW113" in row_text, f"Rain model number missing: {row_text!r}"
+            break
+    assert model_row_found, "Offered Model row must be present in the table"
+    print("[PASS] Offered Model row rendered with per-vendor model numbers in the matrix table.")
+
+
 if __name__ == "__main__":
     test_clues_and_naming()
     test_pdf_report_with_project_and_split_offers()
+    test_case_insensitive_vendor_lookup()
+    test_model_numbers_row_rendering()
+    print("\nALL VERIFICATIONS COMPLETED!")
     print("\nALL VERIFICATIONS COMPLETED!")

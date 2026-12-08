@@ -431,7 +431,7 @@ if beta_access_code:
 
 col_title, col_site_link = st.columns([3, 1])
 with col_title:
-    st.title("COMPèRE - HVAC Technical Compliance Terminal [Beta v2.1.0]")
+    st.title("COMPèRE - HVAC Technical Compliance Terminal [Beta v2.1.1]")
 with col_site_link:
     st.markdown("""
     <div style="text-align: right; padding-top: 1.2rem;">

@@ -317,6 +317,9 @@ TASK: Audit ONLY the equipment unit named "{unit_name}". Return ONLY this JSON o
       }}
     }}
   ],
+  "model_numbers": {{
+    "Column_Name": "AHX-AHU113"
+  }},
   "discrepancies": {{
     "Column_Name": ["Factual technical note regarding variances, options, or unaddressed items."]
   }}
@@ -620,6 +623,9 @@ Return your evaluation strictly as a valid JSON object matching this structure:
 
             if "discrepancies" in u and isinstance(u["discrepancies"], dict):
                 u["discrepancies"] = {normalize_col(k): val for k, val in u["discrepancies"].items()}
+
+            if "model_numbers" in u and isinstance(u["model_numbers"], dict):
+                u["model_numbers"] = {normalize_col(k): str(v) for k, v in u["model_numbers"].items() if v}
 
     # Sanitize Executive Summary Narrative (Dynamic substitution: clean vendor names instead of filenames)
     exec_summary = data.get("executive_summary", "")

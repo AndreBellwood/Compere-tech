@@ -333,10 +333,12 @@ def build_ambiguities_table(ambiguities: list, usable_w: float):
 
 
 
-def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style, usable_w=535, is_landscape=False):
+def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style, usable_w=535, is_landscape=False, model_numbers=None):
     """
     Constructs multi-vendor comparison tables chunked into batches.
     Total width of each table strictly matches usable_w with text strictly >= 10 pt.
+    When model_numbers is provided (unit tables), an "Offered Model" row is appended
+    showing each vendor's offered model number for that unit (left-hand row, never in headings).
     """
     if not rows:
         return []
@@ -405,6 +407,13 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
         w_v = int(w_rem / num_v)
         col_widths = [usable_w - (w_spec + w_v * num_v), w_spec] + [w_v] * num_v
 
+        # Case-insensitive model number lookup (per unit, per vendor)
+        model_lookup = {}
+        if model_numbers:
+            for mk, mv in model_numbers.items():
+                if mv:
+                    model_lookup[str(mk).lower()] = str(mv)
+
         hdr_row = [
             Paragraph("<b>Parameter</b>", header_style),
             Paragraph("<b>Specification Requirement</b>", header_style)
@@ -424,10 +433,12 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
                 make_cell(spec_val, cell_style)
             ]
             v_map = r.get("vendors", {})
-            clean_v_map = {clean_company_name(k): val for k, val in v_map.items()}
+            clean_v_map = {}
+            for k, val in v_map.items():
+                clean_v_map[clean_company_name(k).lower()] = val
 
             for vn in chunk:
-                v_entry = clean_v_map.get(vn, v_map.get(vn, {}))
+                v_entry = clean_v_map.get(vn.lower(), {})
                 val = str(v_entry.get("value", "")).strip()
                 st_val = str(v_entry.get("status", "")).strip()
                 c = get_status_color(st_val)
@@ -438,6 +449,20 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
                     cell_html = f"<font color='{c}'><b>{val}</b></font>{tag_str}"
                     row_cells.append(Paragraph(cell_html, cell_style))
             content.append(row_cells)
+
+        # Offered Model row - left-hand row in the matrix, same footing as kW/airflow params
+        if model_lookup:
+            model_row_cells = [
+                make_cell("Offered Model", cell_style),
+                make_cell("—", cell_style)
+            ]
+            for vn in chunk:
+                model_val = model_lookup.get(vn.lower(), "")
+                if not model_val:
+                    model_row_cells.append(Paragraph("<font color='#A0AEC0'>—</font>", cell_style))
+                else:
+                    model_row_cells.append(Paragraph(f"<b>{model_val}</b>", cell_style))
+            content.append(model_row_cells)
 
         t = Table(content, colWidths=col_widths)
         t.setStyle(TableStyle([
@@ -630,7 +655,7 @@ def generate_pdf_report(output_filename, data, logo_path=None, preferred_currenc
             if unit_params:
                 story.append(Paragraph("Technical Parameter Matrix", h2_style))
                 story.append(Spacer(1, 3))
-                param_tables = build_parameter_tables(unit_params, v_scores, styles, cell_style, header_style, usable_w, is_landscape)
+                param_tables = build_parameter_tables(unit_params, v_scores, styles, cell_style, header_style, usable_w, is_landscape, model_numbers=unit.get("model_numbers", {}))
                 for p_idx, ptbl in enumerate(param_tables):
                     if p_idx > 0:
                         story.append(Spacer(1, 4))
