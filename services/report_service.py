@@ -819,6 +819,7 @@ def generate_extraction_pdf_report(output_filename, data, logo_path=None):
     story.append(Paragraph(rep_title, h1_style))
     story.append(Spacer(1, 3))
 
+    proj_name = str(data.get("project_name", "") or "").strip()
     project_title = proj_name or "HVAC Engineering Project"
     entity_name = str(data.get("entity_name", "")).strip()
     ref_num = str(data.get("reference_number", "")).strip()
