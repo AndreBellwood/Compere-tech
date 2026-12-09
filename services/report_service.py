@@ -255,16 +255,22 @@ def build_leaderboard_table(vendor_scores, usable_w, preferred_currency="Documen
 
     # Proportional column widths that scale across portrait/landscape so no
     # value column starves the vendor-name column. Sums to 1.00.
+    # Fractions tuned so every heading fits on ONE line (incl. 10pt side padding)
+    # EXCEPT "Original Currency" which is forced to 2 lines via <br/>.
+    # Portrait 535pt → ≈ [126, 72, 43, 72, 37, 80, 64, 40]
     col_widths = [
-        usable_w * 0.27,   # Vendor Offer / Submission
-        usable_w * 0.095,  # Compliance %
-        usable_w * 0.055,  # Passed
-        usable_w * 0.105,  # Marginal / TBC
-        usable_w * 0.055,  # Failed
-        usable_w * 0.17,   # Quoted Price
-        usable_w * 0.15,   # Original Currency
-        usable_w * 0.10,   # ROE
+        usable_w * 0.235,  # Vendor Offer / Submission
+        usable_w * 0.135,  # Compliance %
+        usable_w * 0.080,  # Passed
+        usable_w * 0.135,  # Marginal / TBC
+        usable_w * 0.070,  # Failed
+        usable_w * 0.150,  # Quoted Price
+        usable_w * 0.120,  # Original Currency (narrow → forces wrap)
+        usable_w * 0.075,  # ROE
     ]
+
+    # Force "Original Currency" header to wrap to two lines explicitly
+    table_data[0][6] = Paragraph("<b>Original<br/>Currency</b>", hdr_style)
 
     t = Table(table_data, colWidths=col_widths)
     t.setStyle(TableStyle([
@@ -412,7 +418,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
         if model_numbers:
             for mk, mv in model_numbers.items():
                 if mv:
-                    model_lookup[str(mk).lower()] = str(mv)
+                    model_lookup[clean_company_name(mk, proj_name).lower()] = str(mv)
 
         hdr_row = [
             Paragraph("<b>Parameter</b>", header_style),
@@ -435,7 +441,7 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
             v_map = r.get("vendors", {})
             clean_v_map = {}
             for k, val in v_map.items():
-                clean_v_map[clean_company_name(k).lower()] = val
+                clean_v_map[clean_company_name(k, proj_name).lower()] = val
 
             for vn in chunk:
                 v_entry = clean_v_map.get(vn.lower(), {})
@@ -483,27 +489,28 @@ def build_parameter_tables(rows, vendor_scores, styles, cell_style, header_style
 
 def generate_pdf_report(output_filename, data, logo_path=None, preferred_currency="Document Default"):
     # Determine number of vendor columns
+    proj_name = str(data.get("project_name", "")).strip()
     vendor_names = []
     for v in data.get("vendor_scores", []):
-        vn = clean_company_name(v.get("vendor_name", ""))
+        vn = clean_company_name(v.get("vendor_name", ""), proj_name)
         if vn and vn not in vendor_names:
             vendor_names.append(vn)
 
     for c in data.get("offer_columns", []):
-        vn = clean_company_name(c)
+        vn = clean_company_name(c, proj_name)
         if vn and vn not in vendor_names:
             vendor_names.append(vn)
 
     for r in data.get("scope_table", []):
         for k in r.get("vendors", {}).keys():
-            vn = clean_company_name(k)
+            vn = clean_company_name(k, proj_name)
             if vn and vn not in vendor_names:
                 vendor_names.append(vn)
 
     for unit in data.get("units", []):
         for p in unit.get("parameters", []):
             for k in p.get("vendors", {}).keys():
-                vn = clean_company_name(k)
+                vn = clean_company_name(k, proj_name)
                 if vn and vn not in vendor_names:
                     vendor_names.append(vn)
 
@@ -586,7 +593,7 @@ def generate_pdf_report(output_filename, data, logo_path=None, preferred_currenc
     story.append(Paragraph("HVAC Engineering Compliance Ledger", h1_style))
     story.append(Spacer(1, 3))
     
-    project_title = str(data.get("project_name", "")).strip()
+    project_title = proj_name
     proj_style = ParagraphStyle(
         'ProjStyle', parent=styles['Normal'], fontName=FONT_BOLD,
         fontSize=10.5, leading=14, textColor=colors.HexColor("#1A365D"), spaceAfter=3
@@ -635,7 +642,7 @@ def generate_pdf_report(output_filename, data, logo_path=None, preferred_currenc
     if scope_rows:
         story.append(Paragraph("General Scope & Demarcation Matrix", h1_style))
         story.append(Spacer(1, 5))
-        scope_tables = build_parameter_tables(scope_rows, v_scores, styles, cell_style, header_style, usable_w, is_landscape)
+        scope_tables = build_parameter_tables(scope_rows, v_scores, styles, cell_style, header_style, usable_w, is_landscape, proj_name=data.get("project_name", ""))
         for idx, stbl in enumerate(scope_tables):
             if idx > 0:
                 story.append(Spacer(1, 4))
@@ -669,7 +676,7 @@ def generate_pdf_report(output_filename, data, logo_path=None, preferred_currenc
                 story.append(Spacer(1, 3))
                 if isinstance(disc, dict):
                     for raw_vn, notes in disc.items():
-                        c_vn = clean_company_name(raw_vn)
+                        c_vn = clean_company_name(raw_vn, proj_name)
                         story.append(Paragraph(f"<b>{c_vn}:</b>", note_title_style))
                         for n in notes:
                             story.append(Paragraph(f"• {n}", note_body_style))
@@ -812,7 +819,7 @@ def generate_extraction_pdf_report(output_filename, data, logo_path=None):
     story.append(Paragraph(rep_title, h1_style))
     story.append(Spacer(1, 3))
 
-    project_title = str(data.get("project_name", "")).strip() or "HVAC Engineering Project"
+    project_title = proj_name or "HVAC Engineering Project"
     entity_name = str(data.get("entity_name", "")).strip()
     ref_num = str(data.get("reference_number", "")).strip()
 

@@ -1,5 +1,6 @@
 import streamlit as st
 import os
+import hashlib
 import time
 import threading
 import importlib
@@ -84,6 +85,38 @@ def format_duration(seconds: float) -> str:
     if minutes:
         return f"{minutes}m {secs}s"
     return f"{secs}s"
+
+
+def compute_input_signature(specs: dict, offers: dict, logo_file) -> str:
+    """Deterministic fingerprint of the currently staged audit inputs.
+
+    Used to invalidate a previously generated Corporate PDF report whenever any
+    uploaded file (specification, vendor offer, or corporate header/logo) is
+    added, removed, or replaced. Returns a hex digest string.
+    """
+    def _digest_bytes(raw) -> str:
+        try:
+            data = bytes(raw) if raw is not None else b""
+        except Exception:
+            data = b""
+        return hashlib.sha256(data).hexdigest()
+
+    parts = []
+    for group, store in (("spec", specs or {}), ("offer", offers or {})):
+        for name in sorted(store.keys()):
+            parts.append(f"{group}:{name}:{_digest_bytes(store.get(name))}")
+
+    if logo_file is not None:
+        logo_name = getattr(logo_file, "name", "")
+        try:
+            logo_bytes = logo_file.getvalue()
+        except Exception:
+            logo_bytes = b""
+        parts.append(f"logo:{logo_name}:{_digest_bytes(logo_bytes)}")
+    else:
+        parts.append("logo:none")
+
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
 def _estimate_llm_call_count(vendor_offers: list) -> int:
@@ -431,7 +464,7 @@ if beta_access_code:
 
 col_title, col_site_link = st.columns([3, 1])
 with col_title:
-    st.title("COMPèRE - HVAC Technical Compliance Terminal [Beta v2.1.1]")
+    st.title("COMPèRE - HVAC Technical Compliance Terminal [Beta v2.1.2]")
 with col_site_link:
     st.markdown("""
     <div style="text-align: right; padding-top: 1.2rem;">
@@ -467,6 +500,8 @@ if "report_pdf_filename" not in st.session_state:
     st.session_state["report_pdf_filename"] = "Compliance_Report.pdf"
 if "audit_done" not in st.session_state:
     st.session_state["audit_done"] = False
+if "report_input_signature" not in st.session_state:
+    st.session_state["report_input_signature"] = None
 if "app_mode" not in st.session_state:
     st.session_state["app_mode"] = "audit"
 
@@ -614,11 +649,12 @@ with st.container(border=True):
     with col1:
         st.markdown("### 1. Specification")
         st.caption("Upload from a folder or simply drag & drop files here.")
+        st.session_state.setdefault("spec_clear_key", 0)
         spec_uploads = st.file_uploader(
             "Specification Documents (PDF, Word, Excel, TXT, Images)",
             type=["pdf", "docx", "xlsx", "xls", "txt", "csv", "rtf", "md", "png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif"],
             accept_multiple_files=True,
-            key="spec_uploader",
+            key=f"spec_uploader_{st.session_state['spec_clear_key']}",
             help="Upload from a folder by clicking 'Browse files', or simply drag & drop files directly into this upload area."
         )
         if spec_uploads:
@@ -640,17 +676,19 @@ with st.container(border=True):
                 st.caption(f"• {s_name}")
             if st.button("Clear Specifications", key="btn_clear_specs"):
                 st.session_state["staged_specs"] = {}
-                st.session_state["spec_uploader"] = None
+                st.session_state["report_input_signature"] = None
+                st.session_state["spec_clear_key"] += 1
                 st.rerun()
 
     with col2:
         st.markdown("### 2. Vendor Offers")
         st.caption("Upload from a folder or simply drag & drop files here.")
+        st.session_state.setdefault("offer_clear_key", 0)
         offer_uploads = st.file_uploader(
             "Vendor Quotations / Offers (PDF, Word, Excel, TXT, Images)",
             type=["pdf", "docx", "xlsx", "xls", "txt", "csv", "rtf", "md", "png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif"],
             accept_multiple_files=True,
-            key="offer_uploader",
+            key=f"offer_uploader_{st.session_state['offer_clear_key']}",
             help="Upload from a folder by clicking 'Browse files', or simply drag & drop files directly into this upload area."
         )
         if offer_uploads:
@@ -682,7 +720,8 @@ with st.container(border=True):
             if st.button("Clear Offers", key="btn_clear_offers"):
                 st.session_state["staged_offers"] = {}
                 st.session_state["vendor_name_overrides"] = {}
-                st.session_state["offer_uploader"] = None
+                st.session_state["report_input_signature"] = None
+                st.session_state["offer_clear_key"] += 1
                 st.rerun()
 
     with col3:
@@ -705,14 +744,29 @@ with col_exec:
 
 with col_dl:
     dl_placeholder = st.empty()
+    dl_notice_placeholder = st.empty()
     if st.session_state.get("report_pdf_bytes"):
+        _current_signature = compute_input_signature(
+            st.session_state.get("staged_specs", {}),
+            st.session_state.get("staged_offers", {}),
+            logo_file,
+        )
+        _report_is_current = (
+            st.session_state.get("report_input_signature") == _current_signature
+        )
         dl_placeholder.download_button(
             label="Download Corporate PDF Report",
             data=st.session_state["report_pdf_bytes"],
             file_name=st.session_state.get("report_pdf_filename", "Compliance_Report.pdf"),
             mime="application/pdf",
-            key="btn_download_top"
+            key="btn_download_top",
+            disabled=not _report_is_current,
         )
+        if not _report_is_current:
+            dl_notice_placeholder.caption(
+                "⚠️ Report is out of date — uploads changed since it was generated. "
+                "Re-run the audit to regenerate an up-to-date report."
+            )
 
 if btn_execute:
     os.makedirs("uploads/specs", exist_ok=True)
@@ -855,6 +909,13 @@ if btn_execute:
     st.session_state["audit_results"] = results
     st.session_state["report_pdf_bytes"] = pdf_bytes
     st.session_state["report_pdf_filename"] = pdf_filename
+    # Record the exact input fingerprint this report was generated from, so the
+    # download can be auto-disabled whenever uploads change afterwards.
+    st.session_state["report_input_signature"] = compute_input_signature(
+        st.session_state.get("staged_specs", {}),
+        st.session_state.get("staged_offers", {}),
+        logo_file,
+    )
 
     # Populate download button next to Execute button
     dl_placeholder.download_button(
@@ -939,9 +1000,14 @@ if results_to_display:
                     value=f"{pct}%",
                     delta=f"{score_info.get('passed_count', 0)} Pass | {score_info.get('marginal_count', 0)} TBC | {score_info.get('failed_count', 0)} Fail | Price: {price_str}"
                 )
+            # Order matches PDF leaderboard in services/report_service.py:
+            # Vendor, Compliance %, Passed, Marginal, Failed, Quoted, Original, ROE
             clean_scores.append({
                 "Vendor Offer / Submission": c_name,
                 "Compliance %": f"{pct}%",
+                "Passed": score_info.get("passed_count", 0),
+                "Marginal / TBC": score_info.get("marginal_count", 0),
+                "Failed": score_info.get("failed_count", 0),
                 "Quoted Price": price_str,
                 "Original Currency": (
                     f"{price_details['original_symbol']}{price_details['original_amount']:,.0f}"
@@ -949,11 +1015,25 @@ if results_to_display:
                     else price_details["original_currency"]
                 ),
                 "ROE": f"{price_details['roe']:.4f}",
-                "Passed": score_info.get("passed_count", 0),
-                "Marginal / TBC": score_info.get("marginal_count", 0),
-                "Failed": score_info.get("failed_count", 0)
             })
-        st.dataframe(pd.DataFrame(clean_scores), use_container_width=True)
+        clean_df = pd.DataFrame(clean_scores)
+        # Widths tuned so headings fit on one line EXCEPT "Original Currency"
+        # (deliberately narrow at 65px to force "Original\nCurrency").
+        column_config = {
+            "Vendor Offer / Submission": st.column_config.Column(width=160),
+            "Compliance %": st.column_config.Column(width=95),
+            "Passed": st.column_config.Column(width=60),
+            "Marginal / TBC": st.column_config.Column(width=100),
+            "Failed": st.column_config.Column(width=60),
+            "Quoted Price": st.column_config.Column(width=105),
+            "Original Currency": st.column_config.Column(width=65),
+            "ROE": st.column_config.Column(width=55),
+        }
+        st.dataframe(
+            clean_df,
+            column_config=column_config,
+            use_container_width=True,
+        )
 
     # Overarching Scope Table
     scope_rows = results_to_display.get("scope_table", [])
@@ -1014,6 +1094,18 @@ if results_to_display:
                         row_dict["Supplier Offer"] = p.get("Offer_Value", "")
                         row_dict["Status"] = p.get("Status", "")
                     flat_params.append(row_dict)
+                # Offered Model row (matches PDF report: one row, left-hand)
+                model_numbers = unit.get("model_numbers", {}) or {}
+                if model_numbers:
+                    model_map = {}
+                    for mk, mv in model_numbers.items():
+                        if mv:
+                            model_map[clean_company_name(mk, proj_name)] = str(mv)
+                    if model_map:
+                        model_row = {"Parameter": "Offered Model", "Specification Requirement": "—"}
+                        for av in all_vendors:
+                            model_row[av] = model_map.get(av, "— [No data]")
+                        flat_params.append(model_row)
                 st.dataframe(pd.DataFrame(flat_params), use_container_width=True)
 
             unit_disc = unit.get("discrepancies", {})
@@ -1021,7 +1113,7 @@ if results_to_display:
                 st.markdown("**Technical Notes & Specific Discrepancies:**")
                 if isinstance(unit_disc, dict):
                     for raw_vn, notes in unit_disc.items():
-                        c_vn = clean_company_name(raw_vn)
+                        c_vn = clean_company_name(raw_vn, proj_name)
                         st.markdown(f"**{c_vn}:**")
                         for note in notes:
                             st.markdown(f"* {note}")
